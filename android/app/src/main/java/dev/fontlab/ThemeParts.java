@@ -28,7 +28,7 @@ final class ThemeParts {
     if(root.equals("style")||root.equals("theme.xml"))return "icons";
     if(root.equals("icons"))return "icons";
     if(root.equals("launcher")){String name=new File(path).getName();return name.startsWith("icon_")||name.equals("iconsize.xml")||name.startsWith("clone_flag_")?"icons":"launcher";}
-    if(root.equals("com.bbk.launcher2"))return "launcher";
+    if(root.equals("com.bbk.launcher2")||root.equals("com.android.launcher3"))return "launcher";
     if(root.equals("lockscreen"))return "lock";
     if(root.equals("wallpaper")){String name=new File(path).getName();return name.startsWith("default_lock_wallpaper.")?"lockpaper":name.startsWith("default_wallpaper.")?"home":"";}
     if(root.equals("com.android.systemui")||root.equals("com.vivo.systemuiplugin"))return "system";

@@ -244,14 +244,21 @@ final class IconThemeStore {
     }
     try(var paths=Files.walk(staged("style").toPath())){for(Path path:paths.collect(java.util.stream.Collectors.toList()))if(Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS)){Os.chmod(path.toString(),0755);sync(path.toFile());}}
   }
-  private JSONObject storeChoices(Map<String,File> input) throws Exception {
+  private JSONObject storeChoices(Map<String,File> input,Map<String,String> expectedHashes) throws Exception {
     if(!exists(images)){if(!images.mkdir())throw new IOException("Cannot save theme icon choices");Os.chmod(images.getPath(),0700);sync(store);}
     JSONObject out=new JSONObject();
     for(var choice:new TreeMap<>(input).entrySet()){
-      regular(choice.getValue(),4*1024*1024);String sha=hash(choice.getValue());File saved=new File(images,sha+".png");
+      regular(choice.getValue(),4*1024*1024);
+      String expected=expectedHashes==null?null:expectedHashes.get(choice.getKey());
+      String sha=expected!=null?expected:hash(choice.getValue());
+      if(!sha.matches("[a-f0-9]{64}"))throw new IOException("Invalid selected icon checksum");
+      File saved=new File(images,sha+".png");
       if(!exists(saved)){
         File partial=new File(images,saved.getName()+".vfont-partial");
-        try(InputStream in=Files.newInputStream(choice.getValue().toPath());OutputStream file=Files.newOutputStream(partial.toPath(),StandardOpenOption.CREATE_NEW)){FullThemeStore.copyStream(in,file);}
+        try(InputStream in=Files.newInputStream(choice.getValue().toPath(),LinkOption.NOFOLLOW_LINKS);OutputStream file=Files.newOutputStream(partial.toPath(),StandardOpenOption.CREATE_NEW)){
+          byte[] buf=new byte[8192];long total=0;int n;
+          while((n=in.read(buf))!=-1){total+=n;if(total>4L*1024*1024)throw new IOException("Selected icon exceeds its size limit");file.write(buf,0,n);}
+        }
         if(!hash(partial).equals(sha))throw new IOException("The selected icon changed while it was copied");
         try(FileOutputStream file=new FileOutputStream(partial,true)){file.getFD().sync();}Os.chmod(partial.getPath(),0600);move(partial,saved);
       }
@@ -265,6 +272,9 @@ final class IconThemeStore {
     return out;
   }
   void apply(Map<String,File> input,String profile,boolean trial,boolean baseData,String tx) throws Exception {
+    apply(input,null,profile,trial,baseData,tx);
+  }
+  void apply(Map<String,File> input,Map<String,String> expectedHashes,String profile,boolean trial,boolean baseData,String tx) throws Exception {
     if(input.isEmpty()||input.size()>500)throw new IOException("Select between one and 500 theme icons");
     recover();JSONObject state=state();
     long selectedBytes=0,baseBytes=0;
@@ -279,7 +289,7 @@ final class IconThemeStore {
     for(String key:SLOTS)verify(target(key),state.getJSONObject("current").optJSONObject(key),false);
     state.put("phase","staging").put("first",state.getJSONObject("choices").length()==0).put("old",state.getJSONObject("current"));save(state);
     if(!work.mkdir())throw new IOException("Theme staging directory already exists");Os.chmod(work.getPath(),0700);sync(store);point("mkdir:work");
-    JSONObject selected=storeChoices(input);Map<String,File> files=new TreeMap<>();for(String key:keys(selected))files.put(key,new File(images,selected.getJSONObject(key).getString("sha")+".png"));
+    JSONObject selected=storeChoices(input,expectedHashes);Map<String,File> files=new TreeMap<>();for(String key:keys(selected))files.put(key,new File(images,selected.getJSONObject(key).getString("sha")+".png"));
     File archive=new File(work,"candidate.itz");Map<String,String> manifest=IconThemeArchive.write(base(),files,"9900990",archive);
     state.put("archive_members",new JSONObject(manifest));save(state);extract(archive,state.getJSONObject("archive_members"));
     JSONObject next=new JSONObject();for(String key:SLOTS)next.put(key,snapshot(staged(key)));

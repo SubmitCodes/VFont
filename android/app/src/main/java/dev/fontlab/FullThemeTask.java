@@ -36,7 +36,7 @@ final class FullThemeTask {
     pm.getClass().getMethod("setComponentEnabledSetting",ComponentName.class,int.class,int.class,int.class,String.class);
     pm.getClass().getMethod("getApplicationEnabledSetting",String.class,int.class);
     pm.getClass().getMethod("setApplicationEnabledSetting",String.class,int.class,int.class,int.class,String.class);
-    context.getPackageManager().getPackageInfo("com.vivo.permissionmanager",0);
+    if(IconCompatibility.permissionPackage(context.getPackageManager()).isEmpty())throw new IOException("Required Vivo permission package is missing");
   }
   private static String restore(Context context,FullThemeStore store) throws Exception {
     store.recoverIconEdit();JSONObject state=store.state();if(state==null)return null;
@@ -88,13 +88,15 @@ final class FullThemeTask {
   }
   private static void finishIconRefresh(Context context,FullThemeStore store) throws Exception {
     JSONObject value=store.state();JSONArray targets=value.optJSONArray("icon_refresh");if(targets==null)return;
-    var pm=context.getPackageManager();
+    var pm=context.getPackageManager();List<ComponentName> refreshed=new ArrayList<>();
     for(int i=0;i<targets.length();i++){
       ComponentName component=ComponentName.unflattenFromString(targets.getString(i));
       if(component==null||!IconSystemTask.name(component.getPackageName())||!IconSystemTask.name(component.getClassName()))throw new IOException("Invalid saved icon refresh");
-      if(IconRefresh.supported(pm,component))IconRefresh.refresh(pm,component);
+      if(IconRefresh.supported(pm,component)){IconRefresh.refresh(pm,component);refreshed.add(component);}
     }
-    IconRefresh.refreshSidebar(context);value.remove("icon_refresh");store.save(value);
+    IconRefresh.refreshSidebar(context);
+    if(!refreshed.isEmpty()&&IconRefresh.needsLauncherReload(context,refreshed))IconRefresh.reloadLauncher(context);
+    value.remove("icon_refresh");store.save(value);
   }
   static void icons(Context context,JSONObject job,File folder,JSONObject result) throws Exception {
     platform(context);
@@ -131,14 +133,16 @@ final class FullThemeTask {
     }
     if(operation.equals("full-theme-check")){
       String adjustableReason=ThemeIconControls.supportReason(ThemeIconControls.STOCK);
-      JSONObject result=new JSONObject().put("ok",true).put("active",pending()).put("can_apply",true)
+      boolean stockHome=!IconCompatibility.launcher(context.getPackageManager()).isEmpty();
+      JSONObject result=new JSONObject().put("ok",true).put("active",pending()).put("can_apply",stockHome)
           .put("adjustable_icons_supported",adjustableReason==null)
-          .put("message","Full-theme recovery is available.");
+          .put("message",stockHome?"Full-theme recovery is available.":"Vivo's stock Home app must be the default launcher before applying a full theme.");
+      if(!stockHome)result.put("apply_reason","Vivo's stock Home app must be the default launcher before applying a full theme.");
       if(adjustableReason!=null)result.put("adjustable_icons_reason",adjustableReason);
       JSONObject captured=null;
       if(pending())try(FullThemeStore store=new FullThemeStore(ROOT,CUSTOM,UNLOCK,null)){
         store.recoverIconEdit();JSONObject state=store.state();
-        result.put("phase",state.getString("phase")).put("can_apply",state.getString("phase").equals("active")).put("theme",state.optJSONObject("metadata"));
+        result.put("phase",state.getString("phase")).put("can_apply",stockHome&&state.getString("phase").equals("active")).put("theme",state.optJSONObject("metadata"));
         JSONObject metadata=state.optJSONObject("metadata");
         if(metadata!=null&&metadata.has("restore_components")&&!state.getString("phase").equals("active"))result.put("pending_restore",metadata.getJSONArray("restore_components"));
         try{captured=FullThemeState.capture(context,false);if(BuildConfig.DEBUG)result.put("observed",captured);}catch(Exception unavailable){result.put("observation_error",unavailable.getClass().getSimpleName());}
@@ -175,6 +179,8 @@ final class FullThemeTask {
       if(themeUids.isEmpty())throw new IOException("No compatible Vivo Theme Store package was found on this phone");
       if(current!=null){if(!current.getString("phase").equals("active"))throw new IOException("Restore the interrupted full theme before applying another");FullThemeState.verifyManaged(context,current.getJSONObject("config"),current.getJSONObject("managed_config"));store.nativeMetadata(themeUids);}
       if(!ThemeImports.id(job.optString("import_id")))throw new IOException("Invalid selected theme identity");
+      String launcher=IconCompatibility.launcher(context.getPackageManager());
+      if(launcher.isEmpty())throw new IOException("Vivo's stock Home app must be the default launcher");
       File archive=new File(folder,"theme.itz");String hash=job.getString("archive_sha256");
       if(Files.isSymbolicLink(archive.toPath())||archive.length()>ThemeArchive.MAX_ARCHIVE||!hash.equals(IconThemeStore.hash(archive)))throw new IOException("The prepared theme changed");
       if(ROOT.getUsableSpace()<2L*1024*1024*1024)throw new IOException("Full-theme recovery needs 2 GiB of free storage");
@@ -187,7 +193,19 @@ final class FullThemeTask {
       File work=store.begin(baselineCapture);long backedUp=SystemClock.uptimeMillis();
       try{
         progress(folder,"Checking and preparing theme components…");
-        FullThemeBundle bundle=new FullThemeBundle(archive,work,hash,parts,ROOT,adjustable,ThemeIconControls.STOCK);bundle.metadata.put("import_id",job.getString("import_id"));
+        File stagedArchive=new File(work,"input.itz");
+        if(Files.isSymbolicLink(archive.toPath())||!archive.isFile())throw new IOException("The prepared theme changed");
+        try(InputStream in=Files.newInputStream(archive.toPath(),LinkOption.NOFOLLOW_LINKS);FileOutputStream out=new FileOutputStream(stagedArchive)){
+          byte[] buf=new byte[65536];long total=0;int n;
+          while((n=in.read(buf))!=-1){
+            total+=n;if(total>ThemeArchive.MAX_ARCHIVE)throw new IOException("The prepared theme exceeds the supported size");
+            out.write(buf,0,n);
+          }
+          out.getFD().sync();
+        }
+        android.system.Os.chmod(stagedArchive.getPath(),0600);
+        if(!hash.equals(IconThemeStore.hash(stagedArchive)))throw new IOException("The prepared theme changed");
+        FullThemeBundle bundle=new FullThemeBundle(stagedArchive,work,hash,parts,ROOT,adjustable,ThemeIconControls.STOCK,launcher);bundle.metadata.put("import_id",job.getString("import_id"));
         if(bundle.metadata.optBoolean("partial")){JSONObject papers=FullThemeState.capture(context,false).getJSONObject("papers");for(String side:List.of("home","lock"))if(!bundle.metadata.has(side+"_sha256")&&papers.getJSONObject(side).optBoolean("static",true)&&papers.getJSONObject(side).has("sha256"))bundle.metadata.put(side+"_sha256",papers.getJSONObject(side).getString("sha256"));}
         if(bundle.metadata.optBoolean("partial")&&new File(ROOT,"disassembleapply").isDirectory()){
           // Stock Themes rewrites this history even for a partial Apply; move its first original into recovery.

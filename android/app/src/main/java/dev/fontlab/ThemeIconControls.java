@@ -24,8 +24,6 @@ final class ThemeIconControls {
   static String supportReason(File stock) {
     try{
       IconThemeArchive.validateBase(stock);
-      File launcher=new File(stock,"com.bbk.launcher2");
-      if(Files.isSymbolicLink(launcher.toPath())||!launcher.isFile())return "The phone does not provide a compatible adjustable icon renderer";
       var config=ThemeArchive.xml(read(new File(stock,"launcher/iconsize.xml"),65536),"ICONSIZE");
       for(String flag:List.of("originostheme","supporticonraduischange")){
         var values=config.getElementsByTagName(flag);
@@ -59,7 +57,8 @@ final class ThemeIconControls {
     FullThemeBundle.copy(new File(stock,"launcher"),new File(style,"launcher"));
     byte[] identity=read(new File(stock,"description.xml"),65536);
     write(new File(theme,"theme.xml"),identity);write(new File(style,"description.xml"),identity);
-    write(new File(style,"com.bbk.launcher2"),read(new File(stock,"com.bbk.launcher2"),16*1024*1024));
+    for(String overlay:IconThemeArchive.launcherOverlays(stock.toPath()))
+      write(new File(style,overlay),read(new File(stock,overlay),16*1024*1024));
     // Native layered themes retain their colors, dark variants, live frames and size variants.
     boolean rootLayers=input.members.containsKey("icons/icons_color.json");
     if(rootLayers)for(String path:input.members.keySet())if(path.startsWith("icons/")&&!input.members.containsKey("style/1/"+path))

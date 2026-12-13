@@ -37,9 +37,9 @@ final class FullThemeBundle {
     this(archive,work,expectedHash,null,new File("/data/bbkcore/theme"));
   }
   FullThemeBundle(File archive,File work,String expectedHash,Set<String> parts,File current) throws Exception {
-    this(archive,work,expectedHash,parts,current,false,ThemeIconControls.STOCK);
+    this(archive,work,expectedHash,parts,current,false,ThemeIconControls.STOCK,"com.bbk.launcher2");
   }
-  FullThemeBundle(File archive,File work,String expectedHash,Set<String> parts,File current,boolean adjustable,File stock) throws Exception {
+  FullThemeBundle(File archive,File work,String expectedHash,Set<String> parts,File current,boolean adjustable,File stock,String launcherPkg) throws Exception {
     if(!expectedHash.matches("[a-f0-9]{64}")||!IconThemeStore.hash(archive).equals(expectedHash))throw new IOException("The selected theme changed");
     File theme=new File(work,"theme");if(!theme.mkdir())throw new IOException("Cannot prepare native theme resources");
     try(ThemeArchive input=new ThemeArchive(archive,"en_US")){
@@ -65,7 +65,12 @@ final class FullThemeBundle {
         if(adjust&&(path.equals("theme.xml")||path.startsWith("style/1/")&&!path.startsWith("style/1/icons/")))continue;
         String name=path.split("/",2)[0];
         if(!name.matches("[A-Za-z_][A-Za-z0-9_.-]{0,199}")||name.startsWith(".vfont-")||name.equals("disassembleapply")||path.matches("(?i).*\\.(apk|dex|so|ttf|otf)$"))throw new IOException("Unsupported full-theme component: "+name);
-        File file=new File(theme,path);write(file,data);
+        String targetPath=path;
+        if("com.android.launcher3".equals(launcherPkg)){
+          if(path.equals("com.bbk.launcher2")&&!input.members.containsKey("com.android.launcher3"))targetPath="com.android.launcher3";
+          else if(path.equals("style/1/com.bbk.launcher2")&&!input.members.containsKey("style/1/com.android.launcher3"))targetPath="style/1/com.android.launcher3";
+        }
+        File file=new File(theme,targetPath);write(file,data);
       }
       if(adjust)ThemeIconControls.prepare(input,theme,stock,metadata);
       if(parts!=null&&parts.contains("status")){

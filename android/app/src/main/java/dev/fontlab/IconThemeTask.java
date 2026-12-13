@@ -76,16 +76,17 @@ final class IconThemeTask {
   private static void refresh(Context context,IconThemeStore store) throws Exception {
     if(!store.refreshNeeded())return;
     String blur=store.preserveFolderBlur(folderBlur(context,false,null));
-    ResolveInfo home=context.getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),PackageManager.MATCH_DEFAULT_ONLY);
-    String launcher=home!=null&&home.activityInfo!=null?home.activityInfo.packageName:"com.bbk.launcher2";
-    String themePkg=FullThemeState.themePackage(context);
-    java.lang.Process broadcast=new ProcessBuilder("/system/bin/am","broadcast","--user","0","-a","intent.action.theme.changed",
-        "-p",launcher,"--es","pkg",themePkg,"--es","reason","icons").redirectErrorStream(true).start();
-    try{
-      if(!broadcast.waitFor(15,java.util.concurrent.TimeUnit.SECONDS))throw new IOException("Theme refresh is incomplete; reopen the icon manager to recover");
-      String receipt=new String(FullThemeStore.readBounded(broadcast.getInputStream(),4097),java.nio.charset.StandardCharsets.UTF_8);
-      if(broadcast.exitValue()!=0||receipt.length()>4096||!receipt.contains("Broadcast completed: result="))throw new IOException("Native theme refresh was rejected; saved originals were kept");
-    }finally{if(broadcast.isAlive())broadcast.destroyForcibly();}
+    String launcher=IconCompatibility.installedLauncher(context.getPackageManager());
+    if(!launcher.isEmpty()){
+      String themePkg=FullThemeState.themePackage(context);
+      java.lang.Process broadcast=new ProcessBuilder("/system/bin/am","broadcast","--user","0","-a","intent.action.theme.changed",
+          "-p",launcher,"--es","pkg",themePkg,"--es","reason","icons").redirectErrorStream(true).start();
+      try{
+        if(!broadcast.waitFor(15,java.util.concurrent.TimeUnit.SECONDS))throw new IOException("Theme refresh is incomplete; reopen the icon manager to recover");
+        String receipt=new String(FullThemeStore.readBounded(broadcast.getInputStream(),4097),java.nio.charset.StandardCharsets.UTF_8);
+        if(broadcast.exitValue()!=0||receipt.length()>4096||!receipt.contains("Broadcast completed: result="))throw new IOException("Native theme refresh was rejected; saved originals were kept");
+      }finally{if(broadcast.isAlive())broadcast.destroyForcibly();}
+    }
     PackageManager pm=context.getPackageManager();Set<String> keys=store.refreshKeys();
     for(ResolveInfo entry:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)) {
       ComponentName component=new ComponentName(entry.activityInfo.packageName,entry.activityInfo.name);
@@ -110,8 +111,7 @@ final class IconThemeTask {
       Object manager=Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null);
       Object user=manager.getClass().getMethod("getCurrentUser").invoke(manager);
       if(user.getClass().getField("id").getInt(user)!=0)throw new IOException("Switch to the main Android user");
-      ResolveInfo home=context.getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),PackageManager.MATCH_DEFAULT_ONLY);
-      if(home==null||home.activityInfo==null||!home.activityInfo.packageName.equals("com.bbk.launcher2"))throw new IOException("Vivo's stock Home app must be the default launcher");
+      if(IconCompatibility.launcher(context.getPackageManager()).isEmpty())throw new IOException("Vivo's stock Home app must be the default launcher");
       if(!root().canWrite())throw new IOException("Native theme directory is not writable");
       folderBlur(context,false,null);
       path=active();File base=store.base();IconThemeArchive.validateBase(base);
@@ -182,7 +182,7 @@ final class IconThemeTask {
       if(operation.equals("trial")&&(!report.optBoolean("capable")||current!=null||apps.length()!=1
           ||!component(apps.getJSONObject(0)).equals(new ComponentName("dev.fontlab","dev.fontlab.MainActivity"))))
         throw new IOException("Theme trial requires supported features and VFont's original icon");
-      Map<String,File> choices=store.choices();Set<String> selected=new HashSet<>();int changed=0;
+      Map<String,File> choices=store.choices();Map<String,String> expectedHashes=new HashMap<>();Set<String> selected=new HashSet<>();int changed=0;
       for(int i=0;i<apps.length();i++) {
         JSONObject app=apps.getJSONObject(i);ComponentName component=component(app);
         String key;
@@ -197,17 +197,21 @@ final class IconThemeTask {
         }
         if(!selected.add(key))throw new IOException("Duplicate app icon");
         if(operation.equals("reset")){if(choices.remove(key)!=null)changed++;continue;}
-        File image=new File(folder,i+".png");if(!IconSystemTask.hash(image).equals(app.getString("sha256")))throw new IOException("Prepared icon changed");
-        BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;BitmapFactory.decodeFile(image.getPath(),size);
+        File image=new File(folder,i+".png");String expectedSha=app.getString("sha256");
+        if(Files.isSymbolicLink(image.toPath())||!image.isFile()||image.length()>4*1024*1024)throw new IOException("Prepared icon changed");
+        byte[] raw;
+        try(var in=Files.newInputStream(image.toPath(),LinkOption.NOFOLLOW_LINKS)){raw=FullThemeStore.readBounded(in,4*1024*1024+1);}
+        if(raw.length>4*1024*1024||!IconSystemTask.hash(raw).equals(expectedSha))throw new IOException("Prepared icon changed");
+        BitmapFactory.Options size=new BitmapFactory.Options();size.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(raw,0,raw.length,size);
         if(!"image/png".equals(size.outMimeType)||size.outWidth<1||size.outWidth>1024||size.outHeight<1||size.outHeight>1024)throw new IOException("Unsupported icon image");
-        choices.put(key,image);changed++;
+        choices.put(key,image);expectedHashes.put(key,expectedSha);changed++;
       }
       if(operation.equals("reset")&&job.optBoolean("all")){changed=choices.size()+changed;choices.clear();}
       if(choices.isEmpty())store.restore();
       else if(changed>0){
         if(!report.optBoolean("capable"))throw new IOException("Theme changed outside VFont; keep the saved originals and request review");
         if(root().getUsableSpace()<1200L*1024*1024)throw new IOException("Free at least 1.2 GB before applying theme icons");
-        store.apply(choices,report.getString("profile"),operation.equals("trial"),current!=null?current.getBoolean("base_data"):active().equals(new File(root(),"style/1").getPath()),job.getString("tx"));
+        store.apply(choices,expectedHashes,report.getString("profile"),operation.equals("trial"),current!=null?current.getBoolean("base_data"):active().equals(new File(root(),"style/1").getPath()),job.getString("tx"));
       }
       refresh(context,store);
       return new JSONObject().put("ok",true).put("changed",changed).put("compatibility",report(context,fast,store))

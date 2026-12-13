@@ -311,8 +311,14 @@ public final class IconsActivity extends Activity {
         Map<IconPacks.Entry,JSONObject> choices=new LinkedHashMap<>();List<IconPacks.Entry> unmatched=new ArrayList<>();
         for(IconPacks.Entry e:targets)if(e.supported){if(e.hasArtwork())choices.put(e,packChoice(source,e.drawableName));else unmatched.add(e);}
         if(!unmatched.isEmpty()){
+          Resources packRes=ThemeImports.pack(source.pkg)?null:getPackageManager().getResourcesForApplication(source.pkg);
+          Map<String,Boolean> drawableValid=packRes==null?null:new java.util.HashMap<>();
+          java.util.function.Predicate<String> validDrawable=packRes==null?null:name->drawableValid.computeIfAbsent(name,k->packRes.getIdentifier(k,"drawable",source.pkg)!=0);
           IconSuggestions suggestions=new IconSuggestions(IconPacks.catalog(this,source));
-          for(IconPacks.Entry e:unmatched){String name=suggestions.suggest(e.label,e.component.getPackageName());if(name!=null)choices.put(e,packChoice(source,name));}
+          for(IconPacks.Entry e:unmatched){
+            String name=suggestions.suggest(e.label,e.component.getPackageName(),validDrawable);
+            if(name!=null)choices.put(e,packChoice(source,name));
+          }
         }
         runOnUiThread(()->{
           if(isDestroyed()||generation!=loadGeneration||request!=suggestionGeneration)return;
@@ -557,6 +563,7 @@ public final class IconsActivity extends Activity {
       runOnUiThread(()->{
         if(isDestroyed()||!d.isShowing())return;
         List<String> shown=new ArrayList<>(keys);
+        java.util.Map<String,Integer> resIds=new java.util.HashMap<>();
         BaseAdapter choices=new BaseAdapter(){
           public int getCount(){return shown.size();}public Object getItem(int i){return shown.get(i);}public long getItemId(int i){return i;}
           public View getView(int i,View old,ViewGroup parent){
@@ -564,15 +571,29 @@ public final class IconsActivity extends Activity {
             if(old==null){row=column();row.setGravity(Gravity.CENTER);row.setPadding(dp(8),dp(16),dp(8),dp(12));image=new ImageView(IconsActivity.this);row.addView(image,new LinearLayout.LayoutParams(dp(56),dp(56)));label=text("",12);label.setPadding(0,dp(8),0,0);label.setGravity(Gravity.CENTER);label.setLines(2);label.setEllipsize(android.text.TextUtils.TruncateAt.END);row.addView(label,new LinearLayout.LayoutParams(-1,-2));surface(row,"surface",20);row.setTag(new Object[]{image,label});}
             else{row=(LinearLayout)old;Object[] views=(Object[])row.getTag();image=(ImageView)views[0];label=(TextView)views[1];}
             String key=shown.get(i);label.setText(labels.get(key));row.setContentDescription(labels.get(key));
-            try{image.setImageDrawable(sourcePack==null?getPackageManager().getActivityIcon(ComponentName.unflattenFromString(key)):theme?ThemeImports.drawable(IconsActivity.this,sourcePack.pkg.substring(6),key):resources.getDrawable(resources.getIdentifier(key,"drawable",sourcePack.pkg),null));}catch(Exception e){image.setImageDrawable(null);}
+            try{
+              if(sourcePack==null)image.setImageDrawable(getPackageManager().getActivityIcon(ComponentName.unflattenFromString(key)));
+              else if(theme)image.setImageDrawable(ThemeImports.drawable(IconsActivity.this,sourcePack.pkg.substring(6),key));
+              else{
+                Integer id=resIds.get(key);
+                if(id==null){id=resources.getIdentifier(key,"drawable",sourcePack.pkg);resIds.put(key,id);}
+                image.setImageDrawable(id!=0?resources.getDrawable(id,null):null);
+              }
+            }catch(Exception e){image.setImageDrawable(null);}
             return row;
           }
         };
-        Runnable filter=()->{String query=find.getText().toString().toLowerCase(Locale.ROOT);shown.clear();for(String key:keys)if(labels.get(key).toLowerCase(Locale.ROOT).contains(query)||key.toLowerCase(Locale.ROOT).contains(query))shown.add(key);empty.setText("No icons found");choices.notifyDataSetChanged();};
+        Runnable filter=()->{caption.setText(sourcePack==null?"Copy an icon from an installed app.":sourcePack.name);caption.setTextColor(color("muted"));String query=find.getText().toString().toLowerCase(Locale.ROOT);shown.clear();for(String key:keys)if(labels.get(key).toLowerCase(Locale.ROOT).contains(query)||key.toLowerCase(Locale.ROOT).contains(query))shown.add(key);empty.setText("No icons found");choices.notifyDataSetChanged();};
         find.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void afterTextChanged(Editable e){}public void onTextChanged(CharSequence s,int st,int b,int c){filter.run();}});
         icons.setAdapter(choices);filter.run();
         icons.setOnItemClickListener((parent,view,index,id)->{try{
-          String key=shown.get(index);JSONObject choice=sourcePack==null?new JSONObject().put("app",key):theme?new JSONObject().put("theme",sourcePack.pkg.substring(6)).put("icon",key):new JSONObject().put("pack",sourcePack.pkg).put("drawable",key);
+          String key=shown.get(index);
+          if(sourcePack!=null&&!theme){
+            Integer resId=resIds.get(key);
+            if(resId==null){resId=resources.getIdentifier(key,"drawable",sourcePack.pkg);resIds.put(key,resId);}
+            if(resId==0){caption.setText("Icon unavailable in "+sourcePack.name);caption.setTextColor(color("error"));return;}
+          }
+          JSONObject choice=sourcePack==null?new JSONObject().put("app",key):theme?new JSONObject().put("theme",sourcePack.pkg.substring(6)).put("icon",key):new JSONObject().put("pack",sourcePack.pkg).put("drawable",key);
           d.dismiss();choose.accept(choice);
         }catch(Exception e){showError(e);}});
       });
@@ -661,6 +682,7 @@ public final class IconsActivity extends Activity {
       File prepared=null;int images=0;boolean dispatched=false;
       boolean checked=false;JSONObject completed=null;
       try{
+        getObbDir();
         String tx=UUID.randomUUID().toString().replace("-","");File folder=new File(new File(getExternalFilesDir(null),"icons"),"job-"+tx);
         if(!folder.mkdirs())throw new IllegalStateException("Could not prepare icon job");prepared=folder;JSONArray apps=new JSONArray();
         int total=operation.equals("trial")?1:(!all&&(operation.equals("apply")||operation.equals("reset"))?selected.size():0);

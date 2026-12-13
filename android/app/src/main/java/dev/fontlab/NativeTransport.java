@@ -110,13 +110,13 @@ final class NativeTransport {
     if(binder==null || !DESCRIPTOR.equals(binder.getInterfaceDescriptor()))
       throw new Unavailable("backup_service_missing","Vivo's native backup service is unavailable");
     String base=IconCompatibility.digest(new File(app.sourceDir));
-    StringBuilder identity=new StringBuilder(Build.FINGERPRINT).append('\n').append(base).append('\n').append(protocol.json());
+    StringBuilder identity=new StringBuilder("vivo-backup-upslide-v3\n").append(Build.FINGERPRINT).append('\n').append(base).append('\n').append(protocol.json());
     if(app.splitSourceDirs!=null)for(String split:app.splitSourceDirs)identity.append('\n').append(IconCompatibility.digest(new File(split)));
     boolean tested=IconJobs.FINGERPRINT.equals(Build.FINGERPRINT) && IconJobs.APK_HASH.equals(base)
         && (app.splitSourceDirs==null||app.splitSourceDirs.length==0)
         && protocol.feature==1 && protocol.fd==22 && protocol.restore==25
         && protocol.start==1 && protocol.end==2 && protocol.progress==3 && protocol.error==4;
-    JSONObject profile=new JSONObject().put("transport","vivo-backup-upslide-v2").put("tested",tested)
+    JSONObject profile=new JSONObject().put("transport","vivo-backup-upslide-v3").put("tested",tested)
         .put("transport_profile",IconSystemTask.hash(identity.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
         .put("transactions",protocol.json());
     return new NativeTransport(binder,protocol,profile);

@@ -30,12 +30,6 @@ final class CalendarIcons {
     Object manager=manager();String path=(String)manager.getClass().getMethod("getThemePath",int.class,int.class).invoke(manager,0,0);
     if(path==null)throw new IllegalStateException("Cannot identify the active icon style");return new File(path).getAbsolutePath();
   }
-  private static void reloadLauncher(boolean execute) throws Exception {
-    Object manager=Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null);
-    java.lang.reflect.Method restart=manager.getClass().getMethod("forceStopPackage",String.class,int.class);
-    // Vivo caches the theme path in the launcher process. Its data and layout stay intact.
-    if(execute)restart.invoke(manager,"com.bbk.launcher2",0);
-  }
   private static void directory(File file) throws Exception {
     if(Files.isSymbolicLink(file.toPath())||!file.isDirectory()||!file.getAbsolutePath().equals(file.getCanonicalPath()))throw new IllegalStateException("Unexpected calendar directory");
   }
@@ -111,7 +105,7 @@ final class CalendarIcons {
         List<File> files=verify(STAGE,entries,false);for(int i=files.size()-1;i>=0;i--)Files.delete(files.get(i).toPath());
         sync(STORE);if(saved.optBoolean("parent_created")&&STYLE.exists()){directory(STYLE);STYLE.delete();}
       IconRefresh.refresh(context.getPackageManager(),APP);
-      reloadLauncher(true);
+      IconRefresh.reloadLauncher(context);
       Files.delete(STATE.toPath());sync(STORE);
       return new JSONObject().put("changed",true).put("managed",false).put("active",false);
     }
