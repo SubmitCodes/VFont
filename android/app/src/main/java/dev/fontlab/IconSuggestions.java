@@ -17,7 +17,8 @@ final class IconSuggestions {
     for(String name:catalog){if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();candidates.add(new Candidate(name,normalized(name),words(name)));}
   }
   static String suggest(String label,String pkg,List<String> catalog){return new IconSuggestions(catalog).suggest(label,pkg);}
-  String suggest(String label,String pkg){
+  String suggest(String label,String pkg){return suggest(label,pkg,(java.util.function.Predicate<String>)null);}
+  String suggest(String label,String pkg,java.util.function.Predicate<String> valid){
     String packageTail=pkg.substring(pkg.lastIndexOf('.')+1),full=normalized(label),best=null;Set<String> labelWords=words(label),packageWords=words(packageTail);
     int bestScore=0;
     for(Candidate icon:candidates){
@@ -31,7 +32,8 @@ final class IconSuggestions {
         if(score==0)for(String word:candidate)if(word.length()>=5&&word.length()*2+2>=packageTail.length()&&packageTail.contains(word))score+=20+Math.min(20,word.length());
         if(score>0)score=Math.max(1,score-candidate.size());
       }
-      if(score>bestScore||score>0&&score==bestScore&&(name.length()<best.length()||name.length()==best.length()&&name.compareTo(best)<0)){bestScore=score;best=name;}
+      if((score>bestScore||score>0&&score==bestScore&&(name.length()<best.length()||name.length()==best.length()&&name.compareTo(best)<0))
+          &&(valid==null||valid.test(name))){bestScore=score;best=name;}
     }
     return best;
   }

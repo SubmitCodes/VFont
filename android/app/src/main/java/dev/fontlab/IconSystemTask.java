@@ -29,7 +29,10 @@ import org.json.JSONObject;
 
 /** One bounded icon transaction. Invoked from this installed APK by the system-UID bridge. */
 public final class IconSystemTask {
-  static final String JOBS = "/storage/emulated/0/Android/data/dev.fontlab/files/icons";
+  static final String DATA_ROOT = "/storage/emulated/0/Android/data/dev.fontlab/files";
+  static final String OBB_ROOT = "/storage/emulated/0/Android/obb/dev.fontlab";
+  static final String JOBS = DATA_ROOT + "/icons";
+  static final String OBB_JOBS = OBB_ROOT + "/icons";
   private static File ICONS = IconCompatibility.ICONS;
   private static File STORE = new File(ICONS, ".vfont-v1");
   private static final String[] SUFFIXES = {"_origin.png", "_origin.jpg", "_1x1_0.png", "_1x1_1.png",
@@ -53,6 +56,10 @@ public final class IconSystemTask {
   static File job(String tx) {
     if (!token(tx, 32)) throw new IllegalArgumentException("Invalid icon transaction");
     return new File(JOBS, "job-" + tx);
+  }
+  static File obbJob(String tx) {
+    if (!token(tx, 32)) throw new IllegalArgumentException("Invalid icon transaction");
+    return new File(OBB_JOBS, "job-" + tx);
   }
   static String hash(byte[] bytes) throws Exception {
     byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
@@ -178,7 +185,7 @@ public final class IconSystemTask {
     if (!found) throw new IllegalStateException("App no longer has this launcher icon");
     return matches.size() == 1 ? component.getPackageName() : component.getClassName();
   }
-  private static byte[] png(Bitmap source, int width, int height, int corners,boolean backing) throws Exception {
+  private static byte[] png(Bitmap source, int width, int height, int corners,int edgeInset,int edgeThickness,boolean backing) throws Exception {
     Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
     Bitmap filled=backing?IconRaster.filledTile(source):null,artwork=filled==null?source:filled;
     try {
@@ -186,10 +193,9 @@ public final class IconSystemTask {
       float w = artwork.getWidth() * scale, h = artwork.getHeight() * scale;
       new Canvas(image).drawBitmap(artwork, null, new RectF((width-w)/2, (height-h)/2, (width+w)/2, (height+h)/2), new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG));
       if(corners>0) {
-        // This ROM classifies rounded pack images as freeform and puts a white tile behind them.
-        // Its shape classifier runs before its round mask. Register the raster corners outside
-        // that mask so the artwork follows the normal icon path without a second background.
         IconRaster.registerCorners(image,corners);
+        if(edgeInset>=0&&IconRaster.hasTransparentEdges(image,edgeInset))
+          IconRaster.registerAnimationEdges(image,edgeInset,edgeThickness);
       }
       java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
       if (!image.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new IllegalStateException("Could not prepare icon");
@@ -197,7 +203,7 @@ public final class IconSystemTask {
     } finally { image.recycle();if(filled!=null)filled.recycle(); }
   }
   private static void apply(JSONObject state, String key, JSONObject app, Bitmap source, String tx, int index,
-      int corners,boolean backing, String trialProfile) throws Exception {
+      int corners,int edgeInset,int edgeThickness,boolean backing, String trialProfile) throws Exception {
     if (state.has(key)) reset(state, key);
     String backupId = tx + "-" + index;
     File backup = new File(STORE, backupId);
@@ -213,7 +219,7 @@ public final class IconSystemTask {
     int[][] sizes = {{source.getWidth(), source.getHeight()}, {256,256}, {256,512}, {512,256}, {512,512}};
     List<File> candidates = new ArrayList<>();
     for (int i=0;i<OUTPUTS.length;i++) {
-      byte[] bytes = png(source, sizes[i][0], sizes[i][1], i==1?corners:0,i==1&&backing);
+      byte[] bytes = png(source, sizes[i][0], sizes[i][1], i==1?corners:0,i==1?edgeInset:-1,edgeThickness,i==1&&backing);
       File candidate = new File(backup, "new" + i + ".png");
       try (FileOutputStream out = new FileOutputStream(candidate)) {out.write(bytes);out.getFD().sync();}
       Os.chmod(candidate.getPath(), 0666); // OriginOS's own editor must be able to replace imported image bytes.
@@ -247,7 +253,9 @@ public final class IconSystemTask {
     Class<?> type = Class.forName("android.app.ActivityThread");
     Object thread = type.getMethod("systemMain").invoke(null);
     Context context=(Context)type.getMethod("getSystemContext").invoke(thread);
-    try {return context.createPackageContext("com.vivo.permissionmanager",0);}
+    String pkg=IconCompatibility.permissionPackage(context.getPackageManager());
+    if (pkg.isEmpty()) return context;
+    try {return context.createPackageContext(pkg,0);}
     catch(PackageManager.NameNotFoundException missing) {return context;}
   }
   private static String approvedProfile() throws Exception {
@@ -302,6 +310,14 @@ public final class IconSystemTask {
     try(FileChannel channel=FileChannel.open(lock.toPath(),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
         FileLock held=channel.tryLock()) {
       if(held==null) throw new IllegalStateException("Another icon transaction is running");
+      File[] leftovers=STORE.listFiles();
+      if(leftovers!=null)for(File item:leftovers) {
+        if(item.getName().startsWith("in-") && !Files.isSymbolicLink(item.toPath()) && item.isDirectory()) {
+          File[] staged=item.listFiles();
+          if(staged!=null)for(File f:staged)if(!Files.isSymbolicLink(f.toPath()))f.delete();
+          item.delete();
+        }
+      }
       // A repeated dispatch can mutate icons only once.
       if(!new File(STORE,"tx-"+job.getString("tx")).createNewFile()) throw new Replayed();
       JSONObject state=state(), report=report(context,state);
@@ -326,14 +342,27 @@ public final class IconSystemTask {
         boolean approve=job.optBoolean("visible") && trial.optBoolean("trial_ready")
             && report.optBoolean("capable") && report.optString("profile").equals(trial.optString("trial"));
         reset(state,"dev.fontlab");refresh(pm,self,refreshes);
-        if(refreshes==null)IconRefresh.refreshSidebar(context);
         VerificationStore.save(VerificationStore.icons(),"fast",report.getString("profile"),approve);
         if(approve) writeJson(new File(STORE,"verified.json"),new JSONObject().put("profile",report.getString("profile")));
-        result.put("ok",true).put("changed",1).put("compatibility",withState(report,state))
-            .put("message",approve ? "VFont icon restored. Experimental icon support enabled for this software and style." : "VFont icon restored. Experimental support remains unverified.");
+        boolean reloadFailed=false;
+        if(refreshes==null){
+          IconRefresh.refreshSidebar(context);
+          if(IconRefresh.needsLauncherReload(context,List.of(self))) {
+            try {IconRefresh.reloadLauncher(context);}
+            catch(Exception ignored) {reloadFailed=true;}
+          }
+        }
+        result.put("ok",!reloadFailed).put("changed",1).put("compatibility",withState(report,state))
+            .put("message",reloadFailed
+                ? (approve ? "VFont icon restored and experimental support enabled, but Home did not finish refreshing. Open the home screen to finish."
+                    : "VFont icon restored, but Home did not finish refreshing. Open the home screen to finish.")
+                : (approve ? "VFont icon restored. Experimental icon support enabled for this software and style." : "VFont icon restored. Experimental support remains unverified."));
         return;
       }
       List<ComponentName> components=new ArrayList<>();List<String> keys=new ArrayList<>();
+      List<File> stagedInputs=new ArrayList<>();
+      File staging=null;
+      try {
       for(int i=0;i<apps.length();i++) {
         ComponentName c=component(apps.getJSONObject(i));
         if(operation.equals("apply")&&c.getPackageName().equals("com.bbk.calendar")&&CalendarIcons.managed())
@@ -344,10 +373,25 @@ public final class IconSystemTask {
         if(keys.contains(key)) throw new IllegalArgumentException("Duplicate app icon");
         keys.add(key);components.add(c);
         if(operation.equals("apply") || operation.equals("trial")) {
+          if(staging==null) {
+            staging=new File(STORE,"in-"+job.getString("tx"));
+            if(!staging.mkdir()) throw new IllegalStateException("Icon staging already exists");
+            Os.chmod(staging.getPath(),0700);
+          }
           File source=new File(folder,i+".png");
-          if(!hash(source).equals(apps.getJSONObject(i).getString("sha256"))) throw new IllegalStateException("Prepared icon changed");
-          BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeFile(source.getPath(),bounds);
+          regular(source,4*1024*1024);
+          byte[] raw;
+          try(java.io.InputStream in=Files.newInputStream(source.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            raw=FullThemeStore.readBounded(in,4*1024*1024+1);
+          }
+          if(raw.length>4*1024*1024 || !hash(raw).equals(apps.getJSONObject(i).getString("sha256")))
+            throw new IllegalStateException("Prepared icon changed");
+          BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(raw,0,raw.length,bounds);
           if(!"image/png".equals(bounds.outMimeType) || bounds.outWidth<1 || bounds.outHeight<1 || bounds.outWidth>1024 || bounds.outHeight>1024) throw new IllegalArgumentException("Unsupported icon image");
+          File copy=new File(staging,i+".png");
+          try(FileOutputStream out=new FileOutputStream(copy)) {out.write(raw);out.getFD().sync();}
+          Os.chmod(copy.getPath(),0600);
+          stagedInputs.add(copy);
         }
       }
       if(operation.equals("reset") && job.optBoolean("all")) {
@@ -358,11 +402,7 @@ public final class IconSystemTask {
           keys.add(key);components.add(c);
         }
       }
-      int changed=0;JSONArray failed=new JSONArray(),skipped=new JSONArray();
-      if(operation.equals("reset")&&(job.optBoolean("all")||containsCalendar(apps))&&CalendarIcons.managed()) {
-        try {CalendarIcons.change(context,"calendar-reset",report);changed++;}
-        catch(Exception error){failed.put(new JSONObject().put("package","com.bbk.calendar").put("message",error.toString()));}
-      }
+      int changed=0;boolean launcherReloaded=false;JSONArray failed=new JSONArray(),skipped=new JSONArray();
       for(int i=0;i<keys.size();i++) {
         String key=keys.get(i);
         try {
@@ -373,9 +413,11 @@ public final class IconSystemTask {
         if(operation.equals("reset"))checkRefresh(pm,components.get(i));
         if(operation.equals("reset")) {if(state.has(key)) {reset(state,key);changed++;}}
         else {
-          Bitmap image=BitmapFactory.decodeFile(new File(folder,i+".png").getPath());
+          Bitmap image=BitmapFactory.decodeFile(stagedInputs.get(i).getPath());
           if(image==null) throw new IllegalArgumentException("Could not decode icon");
-          try {apply(state,key,apps.getJSONObject(i),image,job.getString("tx"),i,report.optBoolean("corner_adjustment")?report.optInt("corner_marker_size",4):0,report.optBoolean("backing_normalization"),
+          JSONObject check=report.optJSONObject("transparency_check");
+          int edgeInset=check==null?-1:check.optInt("edge_inset",-1),edgeThickness=check==null?1:check.optInt("edge_thickness",1);
+          try {apply(state,key,apps.getJSONObject(i),image,job.getString("tx"),i,report.optBoolean("corner_adjustment")?report.optInt("corner_marker_size",4):0,edgeInset,edgeThickness,report.optBoolean("backing_normalization"),
               operation.equals("trial") ? report.getString("profile") : null);changed++;} finally {image.recycle();}
         }
         refresh(pm,components.get(i),refreshes);
@@ -385,26 +427,50 @@ public final class IconSystemTask {
           failed.put(new JSONObject().put("package",components.get(i).getPackageName()).put("message",error.toString()));
         }
       }
-      if(refreshes==null)IconRefresh.refreshSidebar(context);
+      if(operation.equals("reset")&&(job.optBoolean("all")||containsCalendar(apps))&&CalendarIcons.managed()) {
+        try {CalendarIcons.change(context,"calendar-reset",report);changed++;launcherReloaded=true;}
+        catch(Exception error){failed.put(new JSONObject().put("package","com.bbk.calendar").put("message",error.toString()));}
+      }
+      boolean reloadFailed=false;
+      if(refreshes==null){
+        IconRefresh.refreshSidebar(context);
+        if(changed>0&&!launcherReloaded&&IconRefresh.needsLauncherReload(context,components)) {
+          try {IconRefresh.reloadLauncher(context);}
+          catch(Exception ignored) {reloadFailed=true;}
+        }
+      }
       JSONArray managed=new JSONArray();for(String key:keys(state)) managed.put(state.getJSONObject(key).getJSONObject("app"));
-      result.put("ok",failed.length()==0).put("changed",changed).put("managed",managed).put("failed",failed).put("skipped",skipped)
-          .put("compatibility",withState(report,state))
-          .put("message",operation.equals("trial") ? "Trial applied. Check VFont's blue V icon on the home screen, then return to restore it."
-              : operation.equals("apply")?"Applied "+changed+" icons.":restoreMessage(changed,skipped.length(),failed.length()));
+      String summary=operation.equals("trial") ? "Trial applied. Check VFont's blue V icon on the home screen, then return to restore it."
+          : operation.equals("apply")?"Applied "+changed+" icons.":restoreMessage(changed,skipped.length(),failed.length());
+      if(reloadFailed) summary+=" Home did not finish refreshing; open the home screen to see the updated icons.";
+      result.put("ok",failed.length()==0&&!reloadFailed).put("changed",changed).put("managed",managed).put("failed",failed).put("skipped",skipped)
+          .put("compatibility",withState(report,state)).put("message",summary);
+      } finally {
+        if(staging!=null && staging.isDirectory()) {
+          File[] files=staging.listFiles();
+          if(files!=null)for(File file:files)file.delete();
+          staging.delete();
+        }
+      }
     }
   }
   public static void main(String[] args) {
     File folder = null;
-    String operation="";
+    String operation="", nonce=null;
     JSONObject result = new JSONObject();
     if(BuildConfig.DEBUG)System.err.println("VFont native worker started: uid="+Process.myUid()+", arguments="+args.length);
     try {
-      if (Process.myUid()!=1000 || args.length!=2 || !token(args[0],32) || !token(args[1],64)) throw new SecurityException("Invalid icon transaction caller");
-      folder=job(args[0]);directory(folder);
+      boolean useObb=args.length==4 && "obb".equals(args[2]) && token(args[3],32);
+      if (Process.myUid()!=1000 || (args.length!=2 && !useObb) || !token(args[0],32) || !token(args[1],64)) throw new SecurityException("Invalid icon transaction caller");
+      if (useObb) nonce=args[3];
+      folder=useObb ? obbJob(args[0]) : job(args[0]);directory(folder);
       result.put("tx",args[0]);
       File request=new File(folder,"request.json");regular(request,256*1024);
-      byte[] bytes=Files.readAllBytes(request.toPath());
-      if (!hash(bytes).equals(args[1])) throw new IllegalStateException("Icon request changed");
+      byte[] bytes;
+      try(java.io.InputStream in=Files.newInputStream(request.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        bytes=FullThemeStore.readBounded(in,256*1024+1);
+      }
+      if (bytes.length>256*1024 || !hash(bytes).equals(args[1])) throw new IllegalStateException("Icon request changed");
       JSONObject job=new JSONObject(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));
       if (!args[0].equals(job.getString("tx"))) throw new IllegalArgumentException("Transaction mismatch");
       Context context=context();PackageManager pm=context.getPackageManager();
@@ -423,7 +489,7 @@ public final class IconSystemTask {
           + (operation.startsWith("full-theme-") ? "" : FullThemeTask.pending()?" Your full-theme backup was kept.":operation.equals("calendar-apply") ? " No icons were changed." : operation.equals("check")||operation.equals("calendar-check") ? ". Check did not change active icons." :
               ". Some icons may already have changed; Restore can recover saved originals."));} catch(Exception ignored) {}
     } finally {
-      if(folder!=null) try {writeJson(new File(folder,"result.json"),result);} catch(Exception error) {if(BuildConfig.DEBUG)error.printStackTrace(System.err);}
+      if(folder!=null) try {if(nonce!=null)result.put("nonce",nonce);writeJson(new File(folder,"result.json"),result);} catch(Exception error) {if(BuildConfig.DEBUG)error.printStackTrace(System.err);}
       System.exit(0);
     }
   }

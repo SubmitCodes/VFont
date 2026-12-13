@@ -311,7 +311,8 @@ public final class MainActivity extends NativeActivity {
     current = new java.lang.ref.WeakReference<>(this);
     SupportLog.initialize(this);
     cleanImportCache();
-    getExternalFilesDir(null); // Create the bounded receipt directory as the app owner.
+    getExternalFilesDir(null); // Create the primary receipt directory as the app owner.
+    getObbDir(); // Create the fallback receipt directory for ROMs restricting Android/data.
     nativeInitialize(this);
     if (Build.VERSION.SDK_INT >= 33) {
       getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -1091,6 +1092,8 @@ public final class MainActivity extends NativeActivity {
             String outcomeResponse = null;
             boolean remoteLost = false;
             try {
+              getExternalFilesDir(null);
+              getObbDir();
               String response;
               if (probe) response = connected.probe();
               else if (restore) response = connected.restore();

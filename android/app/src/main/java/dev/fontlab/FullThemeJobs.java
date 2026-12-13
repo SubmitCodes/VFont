@@ -15,6 +15,7 @@ final class FullThemeJobs {
   static JSONObject run(Context context,String operation,String id,java.util.function.BiConsumer<String,Float> progress,JSONArray parts) throws Exception {
     if(!operation.matches("check|apply|restore"))throw new IllegalArgumentException("Unknown theme operation");
     IFontService service=MainActivity.iconsService();if(service==null)throw new IllegalStateException("Connect Shizuku from VFont's main screen first");
+    context.getObbDir();
     String tx=UUID.randomUUID().toString().replace("-","");File folder=new File(new File(context.getExternalFilesDir(null),"icons"),"job-"+tx);boolean dispatched=false;
     if(!folder.mkdirs())throw new IOException("Could not prepare the theme operation");
     java.util.concurrent.ScheduledExecutorService poller=null;

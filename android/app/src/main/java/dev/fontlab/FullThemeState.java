@@ -307,7 +307,46 @@ final class FullThemeState {
     try{if(!process.waitFor(15,java.util.concurrent.TimeUnit.SECONDS)||process.exitValue()!=0)throw new IOException("The home screen did not finish refreshing");}
     finally{if(process.isAlive())process.destroyForcibly();}
   }
-  private static void settleLauncher(Context context,boolean rebuild) throws Exception {
+  static void reloadLauncher(Context context) throws Exception {
+    var pm=context.getPackageManager();
+    if(!IconCompatibility.launcher(pm).isEmpty()){
+      String widgetRadius=get(context,"system","launcher_widget_radius");
+      String widgetRadiusNx1=get(context,"system","launcher_widget_radius_nx1");
+      String folderBlur=get(context,"secure","launcher_folder_blur_style");
+      Exception primary=null;
+      try{
+        settleLauncher(context,true);
+      }catch(Exception error){
+        primary=error;
+      }finally{
+        String[][] preserved={
+          {"system","launcher_widget_radius",widgetRadius},
+          {"system","launcher_widget_radius_nx1",widgetRadiusNx1},
+          {"secure","launcher_folder_blur_style",folderBlur}
+        };
+        Exception recovery=null;
+        for(String[] entry:preserved){
+          try{
+            if(!Objects.equals(entry[2],get(context,entry[0],entry[1])))put(context,entry[0],entry[1],entry[2]);
+          }catch(Exception error){
+            if(recovery==null)recovery=error;
+            else recovery.addSuppressed(error);
+          }
+        }
+        if(primary!=null){
+          if(recovery!=null)primary.addSuppressed(recovery);
+          throw primary;
+        }
+        if(recovery!=null)throw recovery;
+      }
+      return;
+    }
+    String installed=IconCompatibility.installedLauncher(pm);
+    if(installed.isEmpty())return;
+    Object manager=Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null);
+    manager.getClass().getMethod("forceStopPackage",String.class,int.class).invoke(manager,installed,0);
+  }
+  static void settleLauncher(Context context,boolean rebuild) throws Exception {
     ComponentName previous=focusedActivity();
     var resolved=context.getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
     if(resolved==null||resolved.activityInfo==null)throw new IOException("The default home app is unavailable");
@@ -325,7 +364,7 @@ final class FullThemeState {
       if(!ready)throw new IOException("Open the home screen to finish native theme recovery");
       Thread.sleep(2000);
     }finally{
-      if(previous!=null&&previous.getPackageName().equals("dev.fontlab")&&List.of("dev.fontlab.MainActivity","dev.fontlab.ThemesActivity","dev.fontlab.IconsActivity").contains(previous.getClassName()))
+      if(previous!=null&&previous.getPackageName().equals("dev.fontlab")&&List.of("dev.fontlab.MainActivity","dev.fontlab.ThemesActivity","dev.fontlab.IconsActivity","dev.fontlab.ApplyActivity").contains(previous.getClassName()))
         activity("--activity-reorder-to-front","--activity-single-top","-n",previous.flattenToString());
     }
   }

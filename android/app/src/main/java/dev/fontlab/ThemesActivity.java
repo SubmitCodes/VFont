@@ -81,7 +81,9 @@ public final class ThemesActivity extends Activity {
       boolean backup=fullState!=null&&fullState.optBoolean("active");
       restoreButton.setEnabled(!busy&&MainActivity.iconsService()!=null&&backup&&(!componentsOnly||!selectedParts.isEmpty()));
       String paperHint="";
-      if(fullState!=null&&fullState.optBoolean("ok")&&!componentsOnly&&theme!=null&&!fullState.optBoolean("wallpaper_can_backup",true)){
+      if(fullState!=null&&fullState.optBoolean("ok")&&!canApply&&!fullState.optString("apply_reason").isEmpty()){
+        paperHint=fullState.optString("apply_reason");
+      }else if(fullState!=null&&fullState.optBoolean("ok")&&!componentsOnly&&theme!=null&&!fullState.optBoolean("wallpaper_can_backup",true)){
         paperHint=fullState.optString("wallpaper_reason","");
       }else if(fullState!=null&&fullState.optBoolean("ok")&&componentsOnly){
         if(selectedParts.contains("home")&&!fullState.optBoolean("home_wallpaper_static",true))paperHint="Home wallpaper must be static before changing it here.";

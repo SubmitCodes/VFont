@@ -11,7 +11,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
@@ -74,11 +76,24 @@ final class IconThemeArchive {
       }
     }
   }
+  static List<String> launcherOverlays(Path root) throws IOException {
+    List<String> found=new ArrayList<>();
+    for(String name:new String[]{"com.bbk.launcher2","com.android.launcher3"}) {
+      Path candidate=root.resolve(name);
+      if(Files.exists(candidate,LinkOption.NOFOLLOW_LINKS)) {
+        if(!Files.isRegularFile(candidate,LinkOption.NOFOLLOW_LINKS))throw new IOException("Unexpected icon theme asset");
+        found.add(name);
+      }
+    }
+    if(found.isEmpty())throw new IOException("Unexpected icon theme asset");
+    return found;
+  }
   private static Map<String,String> snapshot(Path root) throws Exception {
     Map<String,String> result=new TreeMap<>();long[] total={0};
     collect(root,root.resolve("icons"),result,total,0);
     collect(root,root.resolve("launcher"),result,total,0);
-    for(String name:new String[]{"description.xml","com.bbk.launcher2"}) {
+    List<String> required=new ArrayList<>();required.add("description.xml");required.addAll(launcherOverlays(root));
+    for(String name:required) {
       byte[] bytes=read(root.resolve(name),MAX_FILE);total[0]+=bytes.length;
       if(total[0]>MAX_TOTAL)throw new IOException("Icon theme exceeds the supported size");
       result.put(name,digest(bytes));
@@ -144,7 +159,8 @@ final class IconThemeArchive {
     configuration(read(root.resolve("launcher/iconsize.xml"),65536));
     rendererIdentity(read(root.resolve("description.xml"),65536));
     if(!Files.isDirectory(root.resolve("icons"),LinkOption.NOFOLLOW_LINKS))throw new IOException("Theme icons are unavailable");
-    read(root.resolve("launcher/icon_mask.png"),MAX_FILE);read(root.resolve("com.bbk.launcher2"),MAX_FILE);
+    read(root.resolve("launcher/icon_mask.png"),MAX_FILE);
+    for(String overlay:launcherOverlays(root))read(root.resolve(overlay),MAX_FILE);
   }
 
   /** Rebuild from the original base and the complete current choice map, never the last output. */

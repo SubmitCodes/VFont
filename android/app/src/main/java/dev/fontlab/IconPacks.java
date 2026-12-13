@@ -112,21 +112,32 @@ final class IconPacks {
     String fallback=activities.get(component.getClassName());if(fallback!=null&&!fallback.isEmpty())return fallback;
     String byPackage=packages.get(component.getPackageName());return byPackage==null||byPackage.isEmpty()?null:byPackage;
   }
+  private record CachedCatalog(long updated,List<String> names){}
+  private static final Map<String,CachedCatalog> CATALOG_CACHE=new java.util.concurrent.ConcurrentHashMap<>();
   static List<String> catalog(Context context,Pack pack) throws Exception {
     if(ThemeImports.pack(pack.pkg))return ThemeImports.catalog(context,pack.pkg.substring(6));
-    Resources res=context.getPackageManager().getResourcesForApplication(pack.pkg);
-    TreeSet<String> names=new TreeSet<>(mappings(res,pack.pkg).values());
+    PackageManager pm=context.getPackageManager();
+    long updated=pm.getPackageInfo(pack.pkg,0).lastUpdateTime;
+    CachedCatalog cached=CATALOG_CACHE.get(pack.pkg);
+    if(cached!=null&&cached.updated()==updated)return cached.names();
+    Resources res=pm.getResourcesForApplication(pack.pkg);
+    TreeSet<String> names=new TreeSet<>();
     try(InputStream input=res.getAssets().open("drawable.xml")) {
       XmlPullParser parser=XmlPullParserFactory.newInstance().newPullParser();parser.setInput(input,"UTF-8");catalogNames(parser,names);
     } catch(java.io.FileNotFoundException missing) {
       int id=res.getIdentifier("drawable","xml",pack.pkg);
       if(id!=0)try(android.content.res.XmlResourceParser parser=res.getXml(id)){catalogNames(parser,names);}
     }
-    for(var it=names.iterator();it.hasNext();){
-      if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Cancelled");
-      if(res.getIdentifier(it.next(),"drawable",pack.pkg)==0)it.remove();
+    names.addAll(mappings(res,pack.pkg).values());
+    if(names.size()<=500){
+      for(var it=names.iterator();it.hasNext();){
+        if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Cancelled");
+        if(res.getIdentifier(it.next(),"drawable",pack.pkg)==0)it.remove();
+      }
     }
-    return new ArrayList<>(names);
+    List<String> result=java.util.Collections.unmodifiableList(new ArrayList<>(names));
+    CATALOG_CACHE.put(pack.pkg,new CachedCatalog(updated,result));
+    return result;
   }
   private static void catalogNames(XmlPullParser xml,java.util.Set<String> names) throws Exception {
     int events=0;

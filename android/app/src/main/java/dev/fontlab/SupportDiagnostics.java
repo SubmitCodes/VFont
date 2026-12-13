@@ -30,8 +30,8 @@ import org.json.JSONObject;
 final class SupportDiagnostics {
   static final int MAX_REPORT=384*1024;
   static final long MAX_FILE=128L*1024*1024, MAX_BUNDLE=512L*1024*1024;
-  static final String[] PACKAGES={"com.vivo.upslide","com.bbk.launcher2","com.bbk.theme",
-      "com.vivo.theme","com.bbk.lite.theme","com.vivo.permissionmanager","com.android.systemui",
+  static final String[] PACKAGES={"com.vivo.upslide","com.bbk.launcher2","com.android.launcher3","com.bbk.theme",
+      "com.vivo.theme","com.bbk.lite.theme","com.vivo.permissionmanager","com.vivo.safecenter","com.android.systemui",
       "com.vivo.aod","com.vivo.livewallpaper.box"};
   private static final String[] STOCK={"/system/framework/framework.jar","/system/framework/vivo-framework.jar",
       "/system/framework/services.jar","/system/framework/vivo-services.jar","/system/framework/framework-res.apk",
@@ -247,7 +247,7 @@ final class SupportDiagnostics {
     try {
       android.content.pm.ResolveInfo home=context.getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),PackageManager.MATCH_DEFAULT_ONLY);
       String homePkg=home!=null&&home.activityInfo!=null?home.activityInfo.packageName:null;
-      out.put("default_home","com.bbk.launcher2".equals(homePkg)?"originos_launcher":"other_or_unavailable");
+      out.put("default_home",!IconCompatibility.launcher(context.getPackageManager()).isEmpty()?"originos_launcher":"other_or_unavailable");
       out.put("default_home_package",homePkg==null?"unavailable":homePkg);
       if(home!=null&&home.activityInfo!=null&&home.activityInfo.applicationInfo!=null)
         out.put("default_home_system",(home.activityInfo.applicationInfo.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0);
@@ -277,7 +277,10 @@ final class SupportDiagnostics {
     for(String[] pair:new String[][]{{"vivo_font_link","/system/fonts/VivoFont.ttf"},
         {"fonts_xml_link","/system/etc/fonts.xml"},{"data_fonts_xml_link","/data/vfonts/fonts.xml"},
         {"active_font_target","/data/vfonts/VivoFont.ttf"}}) {
-      try{checks.put(pair[0],linkTarget(Os.readlink(pair[1])));}catch(Exception error){checks.put(pair[0],error(error));}
+      try{checks.put(pair[0],linkTarget(Os.readlink(pair[1])));}
+      catch(ErrnoException error){
+        checks.put(pair[0],error.errno==OsConstants.EINVAL&&Files.isRegularFile(new File(pair[1]).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)?"regular_file":error(error));
+      }catch(Exception error){checks.put(pair[0],error(error));}
     }
     try{Platform.checkFontRefresh();checks.put("refresh_api_status","ok");}
     catch(Exception error){checks.put("refresh_api_status",error(error));}

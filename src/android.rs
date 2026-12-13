@@ -251,15 +251,11 @@ fn compatibility(env: &mut JNIEnv, service: &JObject) -> Result<Value, String> {
                 .into(),
         );
     }
-    for (path, target) in [
-        ("/system/fonts/VivoFont.ttf", ACTIVE),
-        ("/system/etc/fonts.xml", "/data/vfonts/fonts.xml"),
-    ] {
-        if !fs::read_link(path).is_ok_and(|p| p.to_str() == Some(target)) {
-            return Err(
-                "This ROM uses a different native font layout. No changes were made.".into(),
-            );
-        }
+    if !fs::read_link("/system/fonts/VivoFont.ttf").is_ok_and(|p| p.to_str() == Some(ACTIVE)) {
+        return Err("This ROM uses a different native font layout. No changes were made.".into());
+    }
+    if !transaction::system_fonts_xml_ok(std::path::Path::new("/system/etc/fonts.xml")) {
+        return Err("This ROM uses a different native font layout. No changes were made.".into());
     }
     let config = fs::read_link("/data/vfonts/fonts.xml")
         .map_err(|e| format!("Cannot inspect Vivo's font configuration: {e}"))?;

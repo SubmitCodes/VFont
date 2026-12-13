@@ -1,4 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 pub const ACTIVE: &str = "/data/vfonts/VivoFont.ttf";
 pub const ROBOTO: &str = "/system/fonts/Roboto-Regular.ttf";
@@ -8,6 +12,108 @@ pub fn allowed_config(path: &str) -> bool {
         path,
         "/system/etc/fonts_online.xml" | "/system/etc/fonts_default.xml"
     )
+}
+
+fn strip_between(input: &str, open: &str, close: &str) -> Option<String> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(start) = rest.find(open) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + open.len()..];
+        let end = after.find(close)?;
+        rest = &after[end + close.len()..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+pub fn fonts_xml_references_vivo_font(xml: &str) -> bool {
+    let Some(no_comments) = strip_between(xml, "<!--", "-->") else {
+        return false;
+    };
+    let Some(cleaned) = strip_between(&no_comments, "<![CDATA[", "]]>") else {
+        return false;
+    };
+
+    let mut in_familyset = 0usize;
+    let mut in_family = 0usize;
+    let mut cursor = cleaned.as_str();
+
+    while let Some(lt) = cursor.find('<') {
+        cursor = &cursor[lt + 1..];
+        let Some(gt) = cursor.find('>') else {
+            break;
+        };
+        let tag = &cursor[..gt];
+        cursor = &cursor[gt + 1..];
+
+        let trimmed = tag.trim();
+        if trimmed.is_empty() || trimmed.starts_with('?') || trimmed.starts_with('!') {
+            continue;
+        }
+
+        let closing = trimmed.starts_with('/');
+        let self_closing = !closing && trimmed.ends_with('/');
+        let name_part = trimmed.trim_start_matches('/').trim_end_matches('/');
+        let name = name_part.split_whitespace().next().unwrap_or("");
+
+        match (closing, self_closing, name) {
+            (false, false, "familyset") => in_familyset += 1,
+            (true, _, "familyset") => in_familyset = in_familyset.saturating_sub(1),
+            (false, false, "family") if in_familyset > 0 => in_family += 1,
+            (true, _, "family") => in_family = in_family.saturating_sub(1),
+            (false, false, "font") if in_familyset > 0 && in_family > 0 => {
+                let Some(close) = cursor.find("</font>") else {
+                    break;
+                };
+                let body = &cursor[..close];
+                let direct_text = body.split('<').next().unwrap_or("").trim();
+                if direct_text == "VivoFont.ttf" {
+                    return true;
+                }
+                cursor = &cursor[close + 7..];
+            }
+            _ => {}
+        }
+    }
+
+    false
+}
+
+pub fn system_fonts_xml_ok(path: &Path) -> bool {
+    const MAX_XML_BYTES: u64 = 2 * 1024 * 1024;
+
+    if fs::read_link(path).is_ok_and(|p| p.to_str() == Some("/data/vfonts/fonts.xml")) {
+        return true;
+    }
+
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_XML_BYTES {
+        return false;
+    }
+
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(opened) = file.metadata() else {
+        return false;
+    };
+    if !opened.file_type().is_file() || opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+        return false;
+    }
+
+    let mut bytes = Vec::new();
+    if file.take(MAX_XML_BYTES + 1).read_to_end(&mut bytes).is_err() {
+        return false;
+    }
+    if bytes.len() as u64 > MAX_XML_BYTES {
+        return false;
+    }
+
+    std::str::from_utf8(&bytes).is_ok_and(fonts_xml_references_vivo_font)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -150,4 +256,57 @@ pub fn script(from: &FontState, to: &FontState, tx: &str, stage: bool) -> Result
         return Err("Font transaction is too long.".into());
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn parses_real_vivo_font_entries_and_ignores_comments() {
+        let valid = r#"
+        <familyset>
+          <family name="sans-serif">
+            <font weight="400" style="normal">VivoFont.ttf
+              <axis tag="wght" stylevalue="400" />
+            </font>
+          </family>
+        </familyset>"#;
+        assert!(fonts_xml_references_vivo_font(valid));
+        assert!(fonts_xml_references_vivo_font(
+            "<familyset><family><font>VivoFont.ttf</font></family></familyset>"
+        ));
+
+        let commented = "<familyset><family><!-- <font>VivoFont.ttf</font> --><font>Roboto-Regular.ttf</font></family></familyset>";
+        assert!(!fonts_xml_references_vivo_font(commented));
+        let cdata = "<familyset><family><![CDATA[<font>VivoFont.ttf</font>]]></family></familyset>";
+        assert!(!fonts_xml_references_vivo_font(cdata));
+        assert!(!fonts_xml_references_vivo_font("<font>VivoFont.ttf</font>"));
+        assert!(!fonts_xml_references_vivo_font("<familyset><font>VivoFont.ttf</font></familyset>"));
+        assert!(!fonts_xml_references_vivo_font("<familyset><family><fontconfig>VivoFont.ttf</fontconfig></family></familyset>"));
+        assert!(!fonts_xml_references_vivo_font("<familyset><family><font attr=\"VivoFont.ttf\"/></family></familyset>"));
+        assert!(!fonts_xml_references_vivo_font("<familyset><family><font>OtherVivoFont.ttf</font></family></familyset>"));
+    }
+
+    #[test]
+    fn rejects_unexpected_symlink_and_accepts_regular_xml() {
+        let dir = std::env::temp_dir().join(format!("vfont-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("real.xml");
+        fs::write(&target, "<familyset><family><font weight=\"400\">VivoFont.ttf</font></family></familyset>").unwrap();
+        assert!(system_fonts_xml_ok(&target));
+
+        let bad_link = dir.join("bad_link.xml");
+        symlink(&target, &bad_link).unwrap();
+        assert!(!system_fonts_xml_ok(&bad_link));
+
+        let good_link = dir.join("good_link.xml");
+        symlink("/data/vfonts/fonts.xml", &good_link).unwrap();
+        assert!(system_fonts_xml_ok(&good_link));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
